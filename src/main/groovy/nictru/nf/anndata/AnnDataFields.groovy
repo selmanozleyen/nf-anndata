@@ -46,25 +46,27 @@ class AnnDataFields {
     }
 
     /**
-     * A step at task creation: its declaration, checked against meta (a missing read or an overwrite throws, so
-     * nothing is submitted). Returns [meta: meta + the step's writes, decl: the declaration, decl_json: the
-     * declaration as a quoted JSON string, which is also a valid Python string literal].
+     * A step at task creation: its declaration, checked against the fields its input has (a missing read or an
+     * overwrite throws, so nothing is submitted). `state` is [id, fields, shapes] from the input record.
+     * Returns [fields, shapes] after the step, the declaration, and decl_json: the declaration as a quoted JSON
+     * string, which is also a valid Python string literal.
      */
-    static Map anndataStep(Map meta, Path moduleDir, Map args) {
+    static Map anndataStep(Path moduleDir, Map state, Map args) {
         Map decl = declaration(moduleDir, args)
-        return [meta: withWrites(meta, decl), decl: decl, decl_json: JsonOutput.toJson(JsonOutput.toJson(decl))]
+        Map after = withWrites(state, decl)
+        return [fields: after.fields, shapes: after.shapes, decl: decl, decl_json: JsonOutput.toJson(JsonOutput.toJson(decl))]
     }
 
-    /** meta with the step's writes (and informative shapes) added; throws on a missing read or an overwrite. */
-    static Map withWrites(Map meta, Map decl) {
-        if (!(meta.fields instanceof List)) fail("${decl.name} on '${meta.id}': meta has no `fields` list (build it with anndataMeta(path))")
-        List fields = meta.fields
+    /** state with the step's writes (and informative shapes) added; throws on a missing read or an overwrite. */
+    static Map withWrites(Map state, Map decl) {
+        if (!(state.fields instanceof List)) fail("${decl.name} on '${state.id}': no `fields` list (build it with anndataMeta(path))")
+        List fields = state.fields
         def missing = decl.reads.findAll { !(it in fields) }
-        if (missing) fail("${decl.name} on '${meta.id}' reads ${missing}, which no upstream step provides.\n  available: ${fields}")
+        if (missing) fail("${decl.name} on '${state.id}' reads ${missing}, which no upstream step provides.\n  available: ${fields}")
         def clash = decl.writes*.field.findAll { it in fields }
-        if (clash) fail("${decl.name} on '${meta.id}' would overwrite ${clash}")
-        Map shapes = (meta.shapes ?: [:]) + decl.writes.findAll { informative(it.shape) }.collectEntries { [it.field, it.shape] }
-        return meta + [fields: (fields + decl.writes*.field).unique().sort { it.toString() }, shapes: shapes]
+        if (clash) fail("${decl.name} on '${state.id}' would overwrite ${clash}")
+        Map shapes = (state.shapes ?: [:]) + decl.writes.findAll { informative(it.shape) }.collectEntries { [it.field, it.shape] }
+        return state + [fields: (fields + decl.writes*.field).unique().sort { it.toString() }, shapes: shapes]
     }
 
     private static boolean informative(List shape) { shape?.any { it instanceof Number } }

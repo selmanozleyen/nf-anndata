@@ -259,6 +259,6 @@ class AnnDataExtension extends PluginExtensionPoint {
     Map declaration(Path moduleDir, Map args) { AnnDataFields.declaration(moduleDir, args) }
 
     @Function
-    Map anndataStep(Map meta, Path moduleDir, Map args) { AnnDataFields.anndataStep(meta, moduleDir, args) }
+    Map anndataStep(Path moduleDir, Map state, Map args) { AnnDataFields.anndataStep(moduleDir, state, args) }
 
 }

@@ -228,28 +228,32 @@ its field names, or its `when: p`, is null; a shape dim naming a null param is u
 param, a missing element, or a field that isn't `[slot, string key]` is an error.
 
 ```nextflow
-include { anndataMeta; anndataStep } from 'plugin/nf-anndata'
-
-samples = channel.fromPath(params.input).map { p -> [[id: p.baseName] + anndataMeta(p), p, []] }
+nextflow.enable.types = true
+include { anndataStep } from 'plugin/nf-anndata'
 
 process SCANPY_PCA {
     input:
-    tuple val(meta), path(base), path(outputs)
+    record(id: String, meta: Record?, base: Path, outputs: Set<Path>, fields: List, shapes: Map,
+           n_comps: Integer?, use: List, mask: List?, out: List)
 
     output:
-    tuple val(fields.meta), path(base), path(...)
+    record(id: id, meta: meta, base: base, outputs: files('outputs/*', includeInputs: true),
+           fields: anndata.fields as List, shapes: anndata.shapes as Map)
 
     script:
-    // params from ext.args, e.g. [n_comps: 30, use: ['layers', null], mask: null, out: ['obsm', 'pca']]
-    fields = anndataStep(meta, moduleDir, task.ext.args)   // throws here on a missing read or an overwrite: nothing is submitted
-    template('pca.py')                                      // json.loads(${fields.decl_json}) in Python
+    // throws here on a missing read or an overwrite: nothing is submitted
+    anndata = anndataStep(moduleDir, [id: id, fields: fields, shapes: shapes], [n_comps: n_comps, use: use, mask: mask, out: out])
+    template('pca.py')                     // json.loads(${anndata.decl_json}) in Python
 }
 ```
+
+Typed modules (nf-core's draft static-types spec) take one input record: the tracked `fields`/`shapes` are top-level fields, not `meta`,
+and the params are typed fields (`?` = may be null). At pipeline start, `anndataMeta(path)` gives `[fields, shapes, n_vars]` of a base.
 
 | function | |
 |---|---|
 | `anndataMeta(path)` | `[fields, shapes, n_vars]` of an AnnData file; `shapes` only where a dim isn't aligned, e.g. `[obsm, X_umap]: ['n_obs', 2]` |
-| `anndataStep(meta, moduleDir, args)` | `[meta: meta + the writes, decl, decl_json]`; throws if a read is missing or a write would overwrite a field. `decl_json` is the declaration as a quoted JSON string (also a Python string literal) |
+| `anndataStep(moduleDir, state, args)` | `state` = `[id, fields, shapes]`; returns `[fields, shapes]` after the step, `decl`, `decl_json`; throws if a read is missing or a write would overwrite a field. `decl_json` is the declaration as a quoted JSON string (also a Python string literal) |
 | `declaration(moduleDir, args)` | `<moduleDir>/meta.yml` resolved: `[name, params, field_params, reads: [field], writes: [[field, shape]]]` |
 
 `AnnData` also gains `fields` (all field ids) and `getShape(field)`.

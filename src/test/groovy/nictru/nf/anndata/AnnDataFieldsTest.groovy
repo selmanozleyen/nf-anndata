@@ -132,13 +132,13 @@ anndata:
         PCA                                   | { it.writes[2].field = ['obsm', 1] }                    | 'not a whole field'
     }
 
-    def "anndataStep fails before submission on a missing read, an overwrite or a meta without fields"() {
+    def "anndataStep fails before submission on a missing read, an overwrite or no fields"() {
         given:
         def dir = Files.createTempDirectory('module')
         dir.resolve('meta.yml').text = PCA_YAML
 
         when:
-        ext.anndataStep(meta, dir, PCA)
+        ext.anndataStep(dir, state, PCA)
 
         then:
         def e = thrown(IllegalArgumentException)
@@ -148,23 +148,23 @@ anndata:
         dir.toFile().deleteDir()
 
         where:
-        meta                                         | msg
+        state                                        | msg
         [id: 's1', fields: [['layers', 'counts']]]   | 'reads [[layers, null]], which no upstream step provides'
         [id: 's1', fields: [X, ['obsm', 'pca']]]     | 'would overwrite [[obsm, pca]]'
-        [id: 's1']                                   | 'meta has no `fields` list'
+        [id: 's1']                                   | 'no `fields` list'
     }
 
-    def "anndataStep: meta with the writes and informative shapes; decl_json is a quoted JSON string"() {
+    def "anndataStep: fields and informative shapes after the step; decl_json is a quoted JSON string"() {
         given:
         def dir = Files.createTempDirectory('module')
         dir.resolve('meta.yml').text = PCA_YAML
 
         when:
-        def step = ext.anndataStep([id: 's1', fields: [X], shapes: [:], n_vars: 10], dir, PCA)
+        def step = ext.anndataStep(dir, [id: 's1', fields: [X], shapes: [:]], PCA)
 
         then:
-        step.meta.fields == [X, ['obsm', 'pca'], ['uns', 'pca_info'], ['varm', 'pca']]
-        step.meta.shapes == [(['obsm', 'pca']): ['n_obs', 30], (['varm', 'pca']): ['n_vars', 30]]
+        step.fields == [X, ['obsm', 'pca'], ['uns', 'pca_info'], ['varm', 'pca']]
+        step.shapes == [(['obsm', 'pca']): ['n_obs', 30], (['varm', 'pca']): ['n_vars', 30]]
         new JsonSlurper().parseText(new JsonSlurper().parseText(step.decl_json) as String) == step.decl
 
         cleanup:
