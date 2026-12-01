@@ -203,6 +203,61 @@ then {
 }
 ```
 
+## Declared fields for pipeline steps
+
+For scverse pipelines where each module declares which AnnData fields it reads and writes, in an `anndata:` section of
+its `meta.yml`. The channel's `meta` tracks the fields available, and a miswired step fails when its task is created,
+before anything is submitted. A field id is anndata.acc's JSON list (anndata's `A.to_json`): `[obsm, pca]`,
+`[obs, batch]`, `[layers, null]` for X, `[uns, key]`.
+
+```yaml
+# modules/nf-core/scanpy/pca/meta.yml
+anndata:
+  params: [n_comps, use, mask, out]       # all must be passed (null = none)
+  reads:
+    - field: ${use}                        # exactly ${p}: p's value, e.g. [layers, log1p]
+    - field: ${mask}                       # dropped when mask is null
+  writes:
+    - {field: "${out}", shape: [n_obs, "${n_comps}"]}
+    - {field: [varm, "${out[1]}"]}         # ${p[i]}: element i of a list-valued param
+    - field: [uns, "${out[1]}"]
+```
+
+`${p}` / `${p[i]}` inside a longer string are interpolated (strings and integers only). An entry is dropped when a param
+its field names, or its `when: p`, is null; a shape dim naming a null param is unknown (null). Naming an undeclared
+param, a missing element, or a field that isn't `[slot, string key]` is an error.
+
+```nextflow
+nextflow.enable.types = true
+include { anndataStep } from 'plugin/nf-anndata'
+
+process SCANPY_PCA {
+    input:
+    record(id: String, meta: Record?, base: Path, outputs: Set<Path>, fields: List, shapes: Map,
+           n_comps: Integer?, use: List, mask: List?, out: List)
+
+    output:
+    record(id: id, meta: meta, base: base, outputs: files('outputs/*', includeInputs: true),
+           fields: anndata.fields as List, shapes: anndata.shapes as Map)
+
+    script:
+    // throws here on a missing read or an overwrite: nothing is submitted
+    anndata = anndataStep(moduleDir, [id: id, fields: fields, shapes: shapes], [n_comps: n_comps, use: use, mask: mask, out: out])
+    template('pca.py')                     // json.loads(${anndata.decl_json}) in Python
+}
+```
+
+Typed modules (nf-core's draft static-types spec) take one input record: the tracked `fields`/`shapes` are top-level fields, not `meta`,
+and the params are typed fields (`?` = may be null). At pipeline start, `anndataMeta(path)` gives `[fields, shapes, n_vars]` of a base.
+
+| function | |
+|---|---|
+| `anndataMeta(path)` | `[fields, shapes, n_vars]` of an AnnData file; `shapes` only where a dim isn't aligned, e.g. `[obsm, X_umap]: ['n_obs', 2]` |
+| `anndataStep(moduleDir, state, args)` | `state` = `[id, fields, shapes]`; returns `[fields, shapes]` after the step, `decl`, `decl_json`; throws if a read is missing or a write would overwrite a field. `decl_json` is the declaration as a quoted JSON string (also a Python string literal) |
+| `declaration(moduleDir, args)` | `<moduleDir>/meta.yml` resolved: `[name, params, field_params, reads: [field], writes: [[field, shape]]]` |
+
+`AnnData` also gains `fields` (all field ids) and `getShape(field)`.
+
 ## API Reference
 
 ### `anndata(String path)` / `anndata(Path path)`

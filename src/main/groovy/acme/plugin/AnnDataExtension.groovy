@@ -25,6 +25,7 @@ import java.nio.file.FileSystems
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
 import nextflow.Global
+import nictru.nf.anndata.AnnDataFields
 import nextflow.Session
 import nextflow.extension.FilesEx
 import nextflow.util.CacheHelper
@@ -249,5 +250,15 @@ class AnnDataExtension extends PluginExtensionPoint {
         return new AnnData(localPath)
     }
 
-}
+    // Declared fields for pipeline steps: see AnnDataFields and the README
 
+    @Function
+    Map anndataMeta(Path path) { anndata(path).withCloseable { AnnDataFields.anndataMeta(it) } }
+
+    @Function
+    Map declaration(Path moduleDir, Map args) { AnnDataFields.declaration(moduleDir, args) }
+
+    @Function
+    Map anndataStep(Path moduleDir, Map state, Map args) { AnnDataFields.anndataStep(moduleDir, state, args) }
+
+}

@@ -10,9 +10,20 @@ import java.util.Set;
  */
 public interface AnnDataStore extends AutoCloseable {
 
-    Set<String> getRootFieldNames();
+    /** The root group (holds X, which may be an array rather than a group). */
+    StoreGroup getRoot();
 
-    StoreGroup getGroup(String name);
+    default Set<String> getRootFieldNames() {
+        return getRoot().getChildKeys();
+    }
+
+    default StoreGroup getGroup(String name) {
+        StoreNode node = getRoot().getChild(name);
+        if (node == null || !node.isGroup()) {
+            throw new IllegalArgumentException("Expected group at '" + name + "'");
+        }
+        return node.asGroup();
+    }
 
     @Override
     void close() throws IOException;

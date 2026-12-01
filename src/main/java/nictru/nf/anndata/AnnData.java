@@ -2,8 +2,10 @@ package nictru.nf.anndata;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -12,6 +14,8 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import nictru.nf.anndata.store.AnnDataStore;
+import nictru.nf.anndata.store.StoreGroup;
+import nictru.nf.anndata.store.StoreNode;
 
 public class AnnData implements AutoCloseable {
     private final AnnDataStore store;
@@ -75,6 +79,49 @@ public class AnnData implements AutoCloseable {
                 "obs", new HashSet<>(Arrays.asList(this.obs.getColnames())),
                 "var", new HashSet<>(Arrays.asList(this.var.getColnames()))
             );
+    }
+
+    /**
+     * All fields as anndata.acc JSON lists ({@code A.to_json}): {@code [slot, key]}, {@code [layers, null]} for X (if
+     * present). Sorted by their string form. Plain ArrayLists, so Nextflow can cache metas holding them.
+     */
+    public List<List<String>> getFields() {
+        List<List<String>> fields = new ArrayList<>();
+        if (store.getRootFieldNames().contains("X")) {
+            fields.add(new ArrayList<>(Arrays.asList("layers", null)));
+        }
+        for (Map.Entry<String, Set<String>> slot : fieldObjects.entrySet()) {
+            for (String key : slot.getValue()) {
+                fields.add(new ArrayList<>(Arrays.asList(slot.getKey(), key)));
+            }
+        }
+        fields.sort(Comparator.comparing(Object::toString));
+        return fields;
+    }
+
+    /**
+     * Shape of a matrix-like field ({@code [layers, null]} for X, {@code [layers|obsm|varm|obsp|varp, key]}): an
+     * array's dimensions, or the "shape" attribute of an encoded group. Null if absent or shapeless.
+     */
+    public List<Long> getShape(List<String> field) {
+        boolean isX = "layers".equals(field.get(0)) && field.get(1) == null;
+        if (isX ? !store.getRootFieldNames().contains("X") : !fieldObjects.getOrDefault(field.get(0), Set.of()).contains(field.get(1))) {
+            return null;
+        }
+        StoreGroup parent = isX ? store.getRoot() : store.getGroup(field.get(0));
+        String key = isX ? "X" : field.get(1);
+        StoreNode node = parent.getChild(key);
+        Object dims = node.isArray() ? node.asArray().getDimensions() : node.asGroup().getAttribute("shape");
+        if (dims instanceof int[] d) {
+            return new ArrayList<>(Arrays.stream(d).asLongStream().boxed().toList());
+        }
+        if (dims instanceof long[] d) {
+            return new ArrayList<>(Arrays.stream(d).boxed().toList());
+        }
+        if (dims instanceof Collection<?> d) {
+            return new ArrayList<>(d.stream().map(v -> ((Number) v).longValue()).toList());
+        }
+        return null;
     }
 
     public DataFrame getObs() {
