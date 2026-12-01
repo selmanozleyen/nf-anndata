@@ -1,48 +1,49 @@
 package nictru.nf.anndata
 
-import java.nio.file.Files
-
 import acme.plugin.AnnDataExtension
+import acme.plugin.AnnDataFields
+import org.yaml.snakeyaml.Yaml
 import spock.lang.Shared
 import spock.lang.Unroll
 
 class AnnDataFieldsTest extends AnnDataTestBase {
 
     @Shared AnnDataExtension ext = new AnnDataExtension()
+    static final List X = AnnDataFields.X
 
     // a pca-like module declaration
-    static final String PCA_YML = '''
+    static final Map PCA_META = (Map) new Yaml().load('''
 name: scanpy_pca
 anndata:
   params: [n_comps, use, mask, out]
   reads:
-    "${use}": {}
-    "${mask}": {}
+    - field: ${use}
+    - field: ${mask}
   writes:
-    "${out}": {shape: [n_obs, "${n_comps}"]}
-    "varm.${out#*.}": {}
-    "uns.${out#*.}": {}
-    var.flag: {when: mask}
-'''
+    - {field: "${out}", shape: [n_obs, "${n_comps}"]}
+    - {field: [varm, "${out[1]}"], shape: [n_vars, "${n_comps}"]}
+    - field: [uns, "${out[1]}_info"]
+    - {field: [var, flag], when: mask}
+''')
+    static final Map PCA = [n_comps: 30, use: X, mask: null, out: ['obsm', 'pca']]
+
+    private static Map declare(Map args, Closure edit = { it }) {
+        Map meta = (Map) new Yaml().load(new Yaml().dump(PCA_META))  // deep copy
+        edit(meta.anndata)
+        AnnDataFields.declaration(meta, args)
+    }
 
     private static AnnData load(String caseName, String suffix = '.h5ad') {
         new AnnData(TEST_DATA_DIR.resolve(caseName + suffix))
     }
 
-    private static Object declare(String yml, Map args) {
-        def f = Files.createTempFile('meta', '.yml')
-        f.text = yml
-        new AnnDataExtension().declaration(f, args)
-    }
-
     @Unroll
     def "fields and shapes agree across backends: #caseName"() {
         given:
-        def fixtures = findAllFixtures().findAll { it.caseName == caseName }
-        def views = fixtures.collect { new AnnData(it.path) }
+        def views = findAllFixtures().findAll { it.caseName == caseName }.collect { new AnnData(it.path) }
 
         expect:
-        fixtures.size() > 1
+        views.size() > 1
         views.collect { it.fields }.unique().size() == 1
         views.collect { v -> v.fields.collectEntries { [it, v.getShape(it)] } }.unique().size() == 1
 
@@ -53,126 +54,100 @@ anndata:
         caseName << ['full_featured', 'x_none', 'obsp_sparse', 'obsm_dense', 'obsm_dataframe', 'x_sparse_csr']
     }
 
-    def "fields are accessor strings, X only when present"() {
+    def "fields are anndata.acc JSON lists (plain ArrayLists, cacheable), X only when present"() {
         when:
         def full = load('full_featured')
         def none = load('x_none')
 
         then:
-        'X' in full.fields
-        !('X' in none.fields)
-        ['obsm.X_pca', 'obsm.X_umap', 'obsp.connectivities', 'layers.counts', 'layers.normalized'].every { it in full.fields }
-        full.obs.colnames.every { "obs.${it}".toString() in full.fields }
+        X in full.fields
+        !(X in none.fields)
+        [['obsm', 'X_pca'], ['obsp', 'connectivities'], ['layers', 'counts']].every { it in full.fields }
+        full.obs.colnames.every { ['obs', it] in full.fields }
+        full.fields.every { it.getClass() == ArrayList }
 
         cleanup:
         full?.close()
         none?.close()
     }
 
-    def "shapes of dense arrays and encoded groups"() {
+    def "shapes of dense arrays and encoded groups; null when absent"() {
         when:
         def ad = load('full_featured', '.zarr')
 
         then:
-        ad.getShape('X') == [20, 10]                    // sparse: the group's shape attribute
-        ad.getShape('obsm.X_umap') == [20, 2]           // dense array
-        ad.getShape('obsp.connectivities') == [20, 20]
-        ad.getShape('layers.missing') == null
+        ad.getShape(X) == [20L, 10L]
+        ad.getShape(['obsm', 'X_umap']) == [20L, 2L]
+        ad.getShape(['layers', 'missing']) == null
+        ad.getShape(['varp', 'missing']) == null
 
         cleanup:
         ad?.close()
     }
 
-    def "anndataMeta keeps aligned dims symbolic"() {
+    def "anndataMeta keeps informative shapes only"() {
         when:
-        def ad = load('full_featured')
-        def meta = ext.anndataMeta(ad)
+        def meta = ext.anndataMeta(TEST_DATA_DIR.resolve('full_featured.h5ad'))
 
         then:
-        meta.n_obs == 20 && meta.n_vars == 10
-        meta.shapes['X'] == ['n_obs', 'n_vars']
-        meta.shapes['obsm.X_umap'] == ['n_obs', 2]
-        meta.shapes['obsp.connectivities'] == ['n_obs', 'n_obs']
-        !meta.shapes.containsKey('obs.batch')
-
-        cleanup:
-        ad?.close()
+        meta.n_vars == 10
+        meta.shapes[['obsm', 'X_umap']] == ['n_obs', 2L]
+        !meta.shapes.containsKey(X) && !meta.shapes.containsKey(['obsp', 'connectivities'])
     }
 
-    def "declaration resolves templates; null params drop entries"() {
+    def "declaration fills templates; null params drop entries, or leave a shape dim unknown"() {
         when:
-        def d = declare(PCA_YML, [n_comps: 30, use: 'layers.log1p', mask: null, out: 'obsm.pca'])
+        def d = declare(PCA)
 
         then:
-        d.reads.keySet() == ['layers.log1p'] as Set
-        d.writes.keySet() == ['obsm.pca', 'varm.pca', 'uns.pca'] as Set
-        d.writes['obsm.pca'].shape == ['n_obs', 30]
-        d.reindexes == []
+        d.reads == [X]
+        d.writes*.field == [['obsm', 'pca'], ['varm', 'pca'], ['uns', 'pca_info']]
+        d.writes[0].shape == ['n_obs', 30]
+        d.field_params as Set == ['use', 'mask', 'out'] as Set
+        declare(PCA + [mask: ['var', 'hvg']]).writes*.field.contains(['var', 'flag'])
+        declare(PCA + [n_comps: null]).writes[0] == [field: ['obsm', 'pca'], shape: ['n_obs', null]]
     }
 
-    def "declaration needs every param explicitly, and only declared ones"() {
+    def "declaration errors instead of silently dropping"() {
         when:
-        declare(PCA_YML, args)
+        declare(args, edit)
 
         then:
         def e = thrown(IllegalArgumentException)
         e.message.contains(msg)
 
         where:
-        args                                                                      | msg
-        [n_comps: 30, use: 'X', mask: null]                                       | 'missing [out]'
-        [n_comps: 30, use: 'X', mask: null, out: 'obsm.pca', key_added: 'pc']    | 'not declared'
+        args                                  | edit                                                    | msg
+        PCA.findAll { k, v -> k != 'out' }    | { it }                                                  | 'missing [out]'
+        PCA + [key_added: 'pc']               | { it }                                                  | 'not declared under anndata.params'
+        PCA                                   | { it.writes[2].field = ['uns', '${key}'] }             | 'key is not a declared param'
+        PCA                                   | { it.writes[3].when = 'maks' }                          | 'maks is not a declared param'
+        PCA                                   | { it.writes[2].field = ['uns', '${out[2]}'] }          | 'has no element 2'
+        PCA                                   | { it.writes[2].field = ['uns', 'x_${n_comps}_${use}'] } | "can't put use"
+        PCA + [out: ['obsm', 'pca', 0]]       | { it }                                                  | 'not a whole field'
+        PCA                                   | { it.writes[2].field = ['obsm', 1] }                    | 'not a whole field'
     }
 
-    def "checkFields fails before submission on a missing read or an overwrite"() {
-        given:
-        def d = declare(PCA_YML, [n_comps: 30, use: 'X', mask: null, out: 'obsm.pca'])
-
+    def "withWrites fails before submission on a missing read or an overwrite"() {
         when:
-        ext.checkFields([id: 's1', fields: fields], 'SCANPY_PCA', d)
+        ext.withWrites([id: 's1', fields: fields], declare(PCA))
 
         then:
         def e = thrown(IllegalArgumentException)
         e.message.contains(msg)
 
         where:
-        fields                  | msg
-        ['layers.counts']       | "reads [X], which no upstream step provides"
-        ['X', 'obsm.pca']       | 'would overwrite [obsm.pca]'
+        fields                    | msg
+        [['layers', 'counts']]    | 'reads [[layers, null]], which no upstream step provides'
+        [X, ['obsm', 'pca']]      | 'would overwrite [[obsm, pca]]'
     }
 
-    def "withWrites adds writes; reindexing forgets n_obs"() {
-        given:
-        def d = declare(PCA_YML, [n_comps: 30, use: 'X', mask: null, out: 'obsm.pca'])
-        def meta = [id: 's1', fields: ['X'], shapes: [X: ['n_obs', 'n_vars']], n_obs: 20, n_vars: 10]
-
-        expect:
-        ext.withWrites(meta, d).fields == ['X', 'obsm.pca', 'uns.pca', 'varm.pca']
-        ext.withWrites(meta, d).shapes['obsm.pca'] == ['n_obs', 30]
-        ext.withWrites(meta, d + [reindexes: ['obs']]).n_obs == null
-    }
-
-    def "checkConcat: aligned var and equal shapes only"() {
-        given:
-        def a = [id: 'a', fields: ['X', 'obsm.pca', 'var.g'], shapes: ['obsm.pca': ['n_obs', 30]], n_obs: 5, n_vars: 10]
-
+    def "withWrites adds writes and informative shapes"() {
         when:
-        ext.checkConcat([a, a + [id: 'b']])
-        def meta = ext.concatMeta([a, a + [id: 'b']])
+        def after = ext.withWrites([id: 's1', fields: [X], shapes: [:], n_vars: 10], declare(PCA))
 
         then:
-        meta.n_obs == 10 && meta.fields == ['X', 'obsm.pca', 'var.g']
-
-        when:
-        ext.checkConcat([a, b])
-
-        then:
-        def e = thrown(IllegalArgumentException)
-        e.message.contains(msg)
-
-        where:
-        b                                                              | msg
-        [id: 'b', fields: ['X'], shapes: [:], n_obs: 5, n_vars: 8]     | 'differ in n_vars'
-        [id: 'b', fields: ['X', 'obsm.pca'], shapes: ['obsm.pca': ['n_obs', 20]], n_obs: 5, n_vars: 10] | 'obsm.pca differs in shape'
+        after.fields == [X, ['obsm', 'pca'], ['uns', 'pca_info'], ['varm', 'pca']]
+        after.shapes == [(['obsm', 'pca']): ['n_obs', 30], (['varm', 'pca']): ['n_vars', 30]]
     }
 }

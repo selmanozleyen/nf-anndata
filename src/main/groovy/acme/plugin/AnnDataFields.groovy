@@ -1,110 +1,112 @@
 package acme.plugin
 
-import java.nio.file.Paths
+import java.nio.file.Path
 
 import nictru.nf.anndata.AnnData
 import org.yaml.snakeyaml.Yaml
 
 /**
- * Declared AnnData fields for pipeline steps, checked when a task is created (before it is submitted).
- *
- * A channel item is [meta, base, outputs]: an AnnData base plus the output stores earlier steps wrote for it.
- * meta carries
- *   fields: fields available in base + outputs, as anndata accessor strings ("X", "obsm.pca", "obs.batch", ...)
- *   shapes: field -> shape; aligned dims symbolic ("n_obs", "n_vars"), other dims as numbers
- *   n_obs, n_vars: of the base; null once a step reindexes that axis
- * A module declares, in its meta.yml `anndata:` section, the params that name fields, the fields it reads and writes
- * (templated by those params: "${p}", "${p#*.}" for the key of a field-valued param), and whether it `reindexes` obs/var.
- * Exposed to Nextflow scripts by AnnDataExtension.
+ * Declared AnnData fields for pipeline steps (see README, "Declared fields for pipeline steps").
+ * Field ids are anndata.acc JSON lists: [obsm, pca], [layers, null] for X.
  */
 class AnnDataFields {
 
-    private static final String TEMPLATE = /\$\{(\w+)(#\*\.)?\}/
+    static final List X = ['layers', null]
+    private static final String TEMPLATE = /\$\{(\w+)(?:\[(\d+)\])?\}/
+    private static final List<String> SLOTS = ['obs', 'var', 'obsm', 'varm', 'obsp', 'varp', 'layers', 'uns']
     private static final Map<String, List<String>> ALIGNED = [
-        X: ['n_obs', 'n_vars'], layers: ['n_obs', 'n_vars'], obsm: ['n_obs'], varm: ['n_vars'],
-        obsp: ['n_obs', 'n_obs'], varp: ['n_vars', 'n_vars'],
+        layers: ['n_obs', 'n_vars'], obsm: ['n_obs'], varm: ['n_vars'], obsp: ['n_obs', 'n_obs'], varp: ['n_vars', 'n_vars'],
     ]
 
-    /** The meta entries of a base: fields, shapes, n_obs, n_vars. Use as `meta + anndataMeta(anndata(path))`. */
+    /** meta of a base: fields, shapes (only those with a non-aligned dim, e.g. obsm columns), n_vars. */
     static Map anndataMeta(AnnData ad) {
-        List<String> fields = ad.fields
-        Map shapes = fields.findAll { f -> ALIGNED.containsKey(slot(f)) }.collectEntries { f ->
-            List<Integer> shape = ad.getShape(f)
-            [f, shape == null ? null : shape.withIndex().collect { d, i -> i < ALIGNED[slot(f)].size() ? ALIGNED[slot(f)][i] : d }]
-        }.findAll { k, v -> v != null }
-        return [fields: fields, shapes: shapes, n_obs: ad.n_obs, n_vars: ad.n_vars]
+        List fields = ad.fields
+        Map shapes = fields.findAll { List f -> ALIGNED.containsKey(f[0]) }.collectEntries { List f ->
+            [f, ad.getShape(f)?.withIndex()?.collect { d, i -> i < ALIGNED[f[0]].size() ? ALIGNED[f[0]][i] : d }]
+        }.findAll { k, v -> informative((List) v) }
+        return [fields: fields, shapes: shapes, n_vars: ad.n_vars]
     }
 
-    /** A module's declaration (its meta.yml), resolved with its params; every declared param must be given. */
-    static Map declaration(Object metaYml, Map args) {
-        Map meta = (Map) new Yaml().load(Paths.get(metaYml.toString()).text)
+    /** The `anndata:` section of <moduleDir>/meta.yml resolved with args (every declared param given, no others). */
+    static Map declaration(Path moduleDir, Map args) {
+        declaration((Map) new Yaml().load(moduleDir.resolve('meta.yml').text), args)
+    }
+
+    static Map declaration(Map meta, Map args) {
         Map a = (Map) meta.anndata
         Set declared = ((a.params ?: []) as List) as Set
-        Set given = args.keySet()
-        if (given - declared) fail("${meta.name}: params ${given - declared} not declared under anndata.params")
-        if (declared - given) fail("${meta.name}: params must be explicit, missing ${declared - given}")
-        List reindexes = a.reindexes instanceof String ? [a.reindexes] : ((a.reindexes ?: []) as List)
-        return [name: meta.name, reads: entries((Map) a.reads, args), writes: entries((Map) a.writes, args), reindexes: reindexes]
+        if (args.keySet() - declared) fail("${meta.name}: params ${args.keySet() - declared} not declared under anndata.params")
+        if (declared - args.keySet()) fail("${meta.name}: params must be explicit, missing ${declared - args.keySet()}")
+        List entries = ((List) a.reads ?: []) + ((List) a.writes ?: [])
+        List fieldParams = entries.collect { ((Map) it).field }.findAll { it instanceof String && it ==~ ('^' + TEMPLATE + '$') && !((String) it).contains('[') }
+            .collect { ((String) it)[2..-2] }.unique()
+        return [name: meta.name, params: args, field_params: fieldParams,
+                reads: resolve((List) a.reads, args).collect { it.field }, writes: resolve((List) a.writes, args)]
     }
 
-    /** Before submission: every read is available and no write overwrites an existing field. */
-    static void checkFields(Map meta, String process, Map decl) {
-        List fields = (List) meta.fields
-        def missing = ((Map) decl.reads).keySet().findAll { !(it in fields) }
-        if (missing) fail("${process} on '${meta.id}' reads ${missing}, which no upstream step provides.\n  available: ${fields}")
-        def clash = ((Map) decl.writes).keySet().findAll { it in fields }
-        if (clash) fail("${process} on '${meta.id}' would overwrite ${clash}")
-    }
-
-    /** meta after a step: its writes (and their declared shapes) added; n_obs/n_vars unknown after it reindexes them. */
+    /**
+     * Before submission: every read is available and no write overwrites a field. Returns meta with the step's
+     * writes (and their declared shapes) added.
+     */
     static Map withWrites(Map meta, Map decl) {
-        Map writes = (Map) decl.writes
-        Map shapes = ((Map) meta.shapes ?: [:]) + writes.findAll { k, v -> ((Map) v)?.shape }.collectEntries { k, v -> [k, ((Map) v).shape] }
-        Map out = meta + [fields: (((List) meta.fields) + writes.keySet()).unique().sort(), shapes: shapes]
-        ((List) decl.reindexes).each { axis -> out["n_${axis}".toString()] = null }
-        return out
+        List fields = (List) meta.fields
+        def missing = ((List) decl.reads).findAll { !(it in fields) }
+        if (missing) fail("${decl.name} on '${meta.id}' reads ${missing}, which no upstream step provides.\n  available: ${fields}")
+        List writes = (List) decl.writes
+        def clash = writes*.field.findAll { it in fields }
+        if (clash) fail("${decl.name} on '${meta.id}' would overwrite ${clash}")
+        Map shapes = ((Map) meta.shapes ?: [:]) + writes.findAll { informative((List) it.shape) }.collectEntries { [it.field, it.shape] }
+        return meta + [fields: (fields + writes*.field).unique().sort { it.toString() }, shapes: shapes]
     }
 
-    /** Before concatenating along obs: same n_vars everywhere, same shape for every field that is concatenated. */
-    static void checkConcat(List metas) {
-        def nVars = metas.collect { ((Map) it).n_vars }.findAll { it != null }.unique()
-        if (nVars.size() > 1) fail("concat: samples differ in n_vars ${metas.collectEntries { [((Map) it).id, ((Map) it).n_vars] }}; only aligned var can be concatenated")
-        concatFields(metas).findAll { String f -> !f.startsWith('obs.') && !f.startsWith('var.') }.each { String f ->
-            def shapes = metas.collect { (((Map) it).shapes as Map)?.get(f) }.findAll { it != null }.unique()
-            if (shapes.size() > 1) fail("concat: ${f} differs in shape between samples: ${metas.collectEntries { [((Map) it).id, (((Map) it).shapes as Map)?.get(f)] }}")
+    private static boolean informative(List shape) { shape?.any { it instanceof Number } }
+
+    // [{field, shape?, when?}] -> [{field, shape?}]. An entry is dropped when its `when` param, or a param its field
+    // names, is null; a shape dim naming a null param is null (unknown).
+    private static List resolve(List entries, Map p) {
+        (entries ?: []).findAll { Map e ->
+            if (e.when != null) param(p, (String) e.when, "when: ${e.when}")
+            (e.when == null || p[e.when] != null) && names(e.field).every { param(p, it, "field ${e.field}") != null }
+        }.collect { Map e ->
+            Map r = [field: field(sub(e.field, p, "field ${e.field}"))]
+            if (e.shape) r.shape = ((List) e.shape).collect { d -> names(d).every { param(p, it, "shape ${e.shape}") != null } ? sub(d, p, "shape ${e.shape}") : null }
+            r
         }
     }
 
-    /** meta of an obs-concatenation: X/layers/obs/obsm common to all samples + var of the first; n_obs summed. */
-    static Map concatMeta(List metas, String id = 'concat') {
-        Map first = (Map) metas[0]
-        def fields = concatFields(metas)
-        def nObs = metas.every { ((Map) it).n_obs != null } ? metas.sum { ((Map) it).n_obs } : null
-        return [id: id, fields: fields, shapes: ((Map) first.shapes ?: [:]).subMap(fields), n_obs: nObs, n_vars: first.n_vars]
+    private static List<String> names(Object v) {  // params a template value names
+        v instanceof List ? ((List) v).collectMany { names(it) } : v instanceof String ? ((String) v).findAll(TEMPLATE) { all, n, i -> n } : []
     }
 
-    private static List concatFields(List metas) {
-        List firstFields = (List) ((Map) metas[0]).fields
-        def common = firstFields.findAll { f -> metas.every { f in (List) ((Map) it).fields } }
-        def kept = common.findAll { String f -> f == 'X' || ['layers.', 'obs.', 'obsm.'].any { f.startsWith(it) } }
-        return (kept + firstFields.findAll { String f -> f.startsWith('var.') }).unique().sort()
+    private static Object sub(Object v, Map p, String where) {  // fill templates; ${p} whole -> p's value
+        if (v instanceof List) return ((List) v).collect { sub(it, p, where) }
+        if (!(v instanceof String) || !((String) v).contains('${')) return v
+        String s = (String) v
+        def whole = s =~ ('^' + TEMPLATE + '$')
+        if (whole.matches()) return value(p, whole.group(1), whole.group(2), where)
+        return s.replaceAll(TEMPLATE) { all, n, i ->
+            def x = value(p, (String) n, (String) i, where)
+            if (!(x instanceof CharSequence || x instanceof Integer || x instanceof Long)) fail("${where}: can't put ${n} = ${x} inside a string")
+            x.toString()
+        }
     }
 
-    private static String slot(String field) { field.tokenize('.')[0] }
-
-    private static Map entries(Map m, Map p) {  // resolved field -> spec; dropped if its `when` param or a referenced param is null
-        (m ?: [:]).findAll { k, v -> !((Map) v)?.when || p[((Map) v).when] != null }
-            .collectEntries { k, v -> [resolve((String) k, p), resolveShape((Map) v ?: [:], p)] }.findAll { k, v -> k } as Map
+    private static Object value(Map p, String n, String i, String where) {
+        def x = param(p, n, where)
+        if (i == null) return x instanceof CharSequence ? x.toString() : x
+        if (!(x instanceof List) || (i as int) >= ((List) x).size()) fail("${where}: ${n} = ${x} has no element ${i}")
+        return ((List) x)[i as int]
     }
 
-    private static Map resolveShape(Map spec, Map p) {  // shape: [n_obs, "${n_comps}"] -> [n_obs, 30]
-        if (!spec.shape) return spec
-        spec + [shape: ((List) spec.shape).collect { d -> d instanceof String && d.contains('$') ? resolve(d, p) as Integer : d }]
+    private static Object param(Map p, String n, String where) {
+        if (!p.containsKey(n)) fail("${where}: ${n} is not a declared param")
+        return p[n]
     }
 
-    private static String resolve(String s, Map p) {  // ${p} (null if p is null), ${p#*.} (the key of a field-valued p)
-        if ((s =~ TEMPLATE).collect { ((List) it)[1] }.any { p[it] == null }) return null
-        s.replaceAll(TEMPLATE) { all, name, strip -> strip ? p[name].toString().tokenize('.').drop(1).join('.') : p[name].toString() }
+    private static List field(Object f) {  // [slot, key], or [layers, null] for X
+        if (!(f instanceof List && (f == X || (f.size() == 2 && f[0] in SLOTS && f[1] instanceof String))))
+            fail("${f} is not a whole field: [slot, key] with a string key, or [layers, null] for X")
+        return new ArrayList((List) f)
     }
 
     private static void fail(String msg) { throw new IllegalArgumentException(msg) }

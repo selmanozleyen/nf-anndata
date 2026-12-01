@@ -205,55 +205,55 @@ then {
 
 ## Declared fields for pipeline steps
 
-For scverse pipelines where each step declares which AnnData fields it reads and writes (in its module's `meta.yml`,
-`anndata:` section), these functions track the available fields in the channel's `meta` and fail a miswired step when
-its task is created, before anything is submitted. Fields are anndata accessor strings (`X`, `layers.counts`,
-`obs.batch`, `obsm.pca`, `uns.<key>`).
-
-```nextflow
-include { anndata; anndataMeta; declaration; checkFields; withWrites } from 'plugin/nf-anndata'
-
-// pipeline start: meta.fields / shapes / n_obs / n_vars from the base, without a job
-samples = channel.fromPath(params.input).map { p -> [[id: p.baseName] + anndataMeta(anndata(p)), p, []] }
-
-process SCANPY_PCA {
-    input:
-    tuple val(meta), path(base), path(outputs)
-    val args                                            // e.g. [n_comps: 30, use: 'X', mask: null, out: 'obsm.pca']
-
-    output:
-    tuple val(withWrites(meta, decl)), path(base), path(...)
-
-    script:
-    decl = declaration("${moduleDir}/meta.yml", args)
-    checkFields(meta, task.process, decl)               // throws here if a read is missing: nothing is submitted
-    ...
-}
-```
+For scverse pipelines where each module declares which AnnData fields it reads and writes, in an `anndata:` section of
+its `meta.yml`. The channel's `meta` tracks the fields available, and a miswired step fails when its task is created,
+before anything is submitted. A field id is anndata.acc's JSON list (anndata's `A.to_json`): `[obsm, pca]`,
+`[obs, batch]`, `[layers, null]` for X, `[uns, key]`.
 
 ```yaml
 # modules/nf-core/scanpy/pca/meta.yml
 anndata:
-  params: [n_comps, use, mask, out]     # every param that names a field; all must be passed (null = none)
+  params: [n_comps, use, mask, out]       # all must be passed (null = none)
   reads:
-    "${use}": {}
-    "${mask}": {}                        # dropped when mask is null
+    - field: ${use}                        # exactly ${p}: p's value, e.g. [layers, log1p]
+    - field: ${mask}                       # dropped when mask is null
   writes:
-    "${out}": {shape: [n_obs, "${n_comps}"]}
-    "varm.${out#*.}": {}                 # ${p#*.} is the key of a field-valued param
-    "uns.${out#*.}": {}
-  # reindexes: obs                       # a step that drops/reorders cells: n_obs becomes unknown
+    - {field: "${out}", shape: [n_obs, "${n_comps}"]}
+    - {field: [varm, "${out[1]}"]}         # ${p[i]}: element i of a list-valued param
+    - field: [uns, "${out[1]}"]
+```
+
+`${p}` / `${p[i]}` inside a longer string are interpolated (strings and integers only). An entry is dropped when a param
+its field names, or its `when: p`, is null; a shape dim naming a null param is unknown (null). Naming an undeclared
+param, a missing element, or a field that isn't `[slot, string key]` is an error.
+
+```nextflow
+include { anndataMeta; declaration; withWrites } from 'plugin/nf-anndata'
+
+samples = channel.fromPath(params.input).map { p -> [[id: p.baseName] + anndataMeta(p), p, []] }
+
+process SCANPY_PCA {
+    input:
+    tuple val(meta), path(base), path(outputs)
+    val args                               // [n_comps: 30, use: ['layers', null], mask: null, out: ['obsm', 'pca']]
+
+    output:
+    tuple val(new_meta), path(base), path(...)
+
+    script:
+    decl = declaration(moduleDir, args)
+    new_meta = withWrites(meta, decl)      // throws here if a read is missing or a write overwrites: nothing is submitted
+    ...                                    // pass decl to the tool (it is plain JSON)
+}
 ```
 
 | function | |
 |---|---|
-| `anndataMeta(ad)` | `[fields, shapes, n_obs, n_vars]` of an `AnnData` (shapes keep aligned dims symbolic: `X: ['n_obs', 'n_vars']`) |
-| `declaration(metaYml, args)` | a module's resolved `reads` / `writes` / `reindexes` |
-| `checkFields(meta, process, decl)` | throws if a read is missing or a write would overwrite a field |
-| `withWrites(meta, decl)` | `meta` after the step |
-| `checkConcat(metas)` / `concatMeta(metas)` | before / after concatenating samples along obs: same `n_vars`, same shapes |
+| `anndataMeta(path)` | `[fields, shapes, n_vars]` of an AnnData file; `shapes` only where a dim isn't aligned, e.g. `[obsm, X_umap]: ['n_obs', 2]` |
+| `declaration(moduleDir, args)` | `<moduleDir>/meta.yml` resolved: `[name, params, field_params, reads: [field], writes: [[field, shape]]]` |
+| `withWrites(meta, decl)` | throws if a read is missing or a write would overwrite a field; else `meta` with the writes added |
 
-`AnnData` also gains `fields` (all fields as accessor strings, `X` only when present) and `getShape(field)`.
+`AnnData` also gains `fields` (all field ids) and `getShape(field)`.
 
 ## API Reference
 

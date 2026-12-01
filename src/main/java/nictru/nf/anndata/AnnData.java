@@ -81,61 +81,49 @@ public class AnnData implements AutoCloseable {
     }
 
     /**
-     * All fields as anndata accessor strings (anndata.acc): "X" (if present), "obs.<col>", "var.<col>",
-     * "layers.<k>", "obsm.<k>", "varm.<k>", "obsp.<k>", "varp.<k>", "uns.<k>". Sorted.
+     * All fields as anndata.acc JSON lists ({@code A.to_json}): {@code [slot, key]}, {@code [layers, null]} for X (if
+     * present). Sorted by their string form. Plain ArrayLists, so Nextflow can cache metas holding them.
      */
-    public List<String> getFields() {
-        List<String> fields = new ArrayList<>();
+    public List<List<String>> getFields() {
+        List<List<String>> fields = new ArrayList<>();
         if (store.getRootFieldNames().contains("X")) {
-            fields.add("X");
+            fields.add(new ArrayList<>(Arrays.asList("layers", null)));
         }
         for (Map.Entry<String, Set<String>> slot : fieldObjects.entrySet()) {
             for (String key : slot.getValue()) {
-                fields.add(slot.getKey() + "." + key);
+                fields.add(new ArrayList<>(Arrays.asList(slot.getKey(), key)));
             }
         }
-        Collections.sort(fields);
+        fields.sort(java.util.Comparator.comparing(Object::toString));
         return fields;
     }
 
     /**
-     * Shape of a matrix-like field ("X", "layers.<k>", "obsm.<k>", "varm.<k>", "obsp.<k>", "varp.<k>"):
-     * an array's dimensions, or the "shape" attribute of an encoded group (sparse matrix, dataframe in obsm).
-     * Null if the field is absent or has no shape.
+     * Shape of a matrix-like field ({@code [layers, null]} for X, {@code [layers|obsm|varm|obsp|varp, key]}): an
+     * array's dimensions, or the "shape" attribute of an encoded group. Null if absent or shapeless.
      */
-    public List<Integer> getShape(String field) {
-        String[] parts = field.split("\\.", 2);
-        StoreGroup parent = parts.length == 1 ? store.getRoot() : store.getGroup(parts[0]);
-        String key = parts.length == 1 ? parts[0] : parts[1];
+    public List<Long> getShape(List<String> field) {
+        boolean isX = "layers".equals(field.get(0)) && field.get(1) == null;
+        if (!isX && !store.getRootFieldNames().contains(field.get(0))) {
+            return null;
+        }
+        StoreGroup parent = isX ? store.getRoot() : store.getGroup(field.get(0));
+        String key = isX ? "X" : field.get(1);
         if (!parent.getChildKeys().contains(key)) {
             return null;
         }
         StoreNode node = parent.getChild(key);
-        if (node.isArray()) {
-            return toIntList(node.asArray().getDimensions());
+        Object dims = node.isArray() ? node.asArray().getDimensions() : node.asGroup().getAttribute("shape");
+        if (dims instanceof int[] d) {
+            return new ArrayList<>(Arrays.stream(d).asLongStream().boxed().toList());
         }
-        return toIntList(node.asGroup().getAttribute("shape"));
-    }
-
-    private static List<Integer> toIntList(Object value) {
-        if (value == null) {
-            return null;
+        if (dims instanceof long[] d) {
+            return new ArrayList<>(Arrays.stream(d).boxed().toList());
         }
-        List<Integer> out = new ArrayList<>();
-        if (value instanceof int[] ints) {
-            for (int v : ints) out.add(v);
-        } else if (value instanceof long[] longs) {
-            for (long v : longs) out.add((int) v);
-        } else if (value instanceof Collection<?> items) {
-            for (Object v : items) out.add(((Number) v).intValue());
-        } else if (value.getClass().isArray()) {
-            for (int i = 0; i < java.lang.reflect.Array.getLength(value); i++) {
-                out.add(((Number) java.lang.reflect.Array.get(value, i)).intValue());
-            }
-        } else {
-            return null;
+        if (dims instanceof Collection<?> d) {
+            return new ArrayList<>(d.stream().map(v -> ((Number) v).longValue()).toList());
         }
-        return out;
+        return null;
     }
 
     public DataFrame getObs() {
