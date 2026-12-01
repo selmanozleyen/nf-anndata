@@ -2,6 +2,7 @@ package nictru.nf.anndata;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -12,6 +13,8 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import nictru.nf.anndata.store.AnnDataStore;
+import nictru.nf.anndata.store.StoreGroup;
+import nictru.nf.anndata.store.StoreNode;
 
 public class AnnData implements AutoCloseable {
     private final AnnDataStore store;
@@ -75,6 +78,64 @@ public class AnnData implements AutoCloseable {
                 "obs", new HashSet<>(Arrays.asList(this.obs.getColnames())),
                 "var", new HashSet<>(Arrays.asList(this.var.getColnames()))
             );
+    }
+
+    /**
+     * All fields as anndata accessor strings (anndata.acc): "X" (if present), "obs.<col>", "var.<col>",
+     * "layers.<k>", "obsm.<k>", "varm.<k>", "obsp.<k>", "varp.<k>", "uns.<k>". Sorted.
+     */
+    public List<String> getFields() {
+        List<String> fields = new ArrayList<>();
+        if (store.getRootFieldNames().contains("X")) {
+            fields.add("X");
+        }
+        for (Map.Entry<String, Set<String>> slot : fieldObjects.entrySet()) {
+            for (String key : slot.getValue()) {
+                fields.add(slot.getKey() + "." + key);
+            }
+        }
+        Collections.sort(fields);
+        return fields;
+    }
+
+    /**
+     * Shape of a matrix-like field ("X", "layers.<k>", "obsm.<k>", "varm.<k>", "obsp.<k>", "varp.<k>"):
+     * an array's dimensions, or the "shape" attribute of an encoded group (sparse matrix, dataframe in obsm).
+     * Null if the field is absent or has no shape.
+     */
+    public List<Integer> getShape(String field) {
+        String[] parts = field.split("\\.", 2);
+        StoreGroup parent = parts.length == 1 ? store.getRoot() : store.getGroup(parts[0]);
+        String key = parts.length == 1 ? parts[0] : parts[1];
+        if (!parent.getChildKeys().contains(key)) {
+            return null;
+        }
+        StoreNode node = parent.getChild(key);
+        if (node.isArray()) {
+            return toIntList(node.asArray().getDimensions());
+        }
+        return toIntList(node.asGroup().getAttribute("shape"));
+    }
+
+    private static List<Integer> toIntList(Object value) {
+        if (value == null) {
+            return null;
+        }
+        List<Integer> out = new ArrayList<>();
+        if (value instanceof int[] ints) {
+            for (int v : ints) out.add(v);
+        } else if (value instanceof long[] longs) {
+            for (long v : longs) out.add((int) v);
+        } else if (value instanceof Collection<?> items) {
+            for (Object v : items) out.add(((Number) v).intValue());
+        } else if (value.getClass().isArray()) {
+            for (int i = 0; i < java.lang.reflect.Array.getLength(value); i++) {
+                out.add(((Number) java.lang.reflect.Array.get(value, i)).intValue());
+            }
+        } else {
+            return null;
+        }
+        return out;
     }
 
     public DataFrame getObs() {

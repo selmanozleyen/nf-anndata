@@ -14,6 +14,9 @@ public interface AnnDataStore extends AutoCloseable {
 
     StoreGroup getGroup(String name);
 
+    /** The root group (holds X, which may be an array rather than a group). */
+    StoreGroup getRoot();
+
     @Override
     void close() throws IOException;
 

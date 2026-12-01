@@ -32,6 +32,11 @@ final class H5adAnnDataStore implements AnnDataStore {
     }
 
     @Override
+    public StoreGroup getRoot() {
+        return new H5adStoreGroup(file);
+    }
+
+    @Override
     public void close() throws IOException {
         file.close();
     }

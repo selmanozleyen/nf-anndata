@@ -30,6 +30,11 @@ final class ZarrAnnDataStore implements AnnDataStore {
     }
 
     @Override
+    public StoreGroup getRoot() {
+        return new ZarrJavaStoreGroup(root);
+    }
+
+    @Override
     public StoreGroup getGroup(String name) {
         try {
             dev.zarr.zarrjava.core.Node node = root.get(name);

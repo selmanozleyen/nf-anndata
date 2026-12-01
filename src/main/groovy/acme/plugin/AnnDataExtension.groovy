@@ -249,5 +249,30 @@ class AnnDataExtension extends PluginExtensionPoint {
         return new AnnData(localPath)
     }
 
-}
+    // Declared fields for pipeline steps (see AnnDataFields)
 
+    /** meta entries of a base: fields, shapes (aligned dims symbolic), n_obs, n_vars. */
+    @Function
+    Map anndataMeta(AnnData ad) { AnnDataFields.anndataMeta(ad) }
+
+    /** A module's meta.yml `anndata:` section resolved with its params (every declared param must be given). */
+    @Function
+    Map declaration(Object metaYml, Map args) { AnnDataFields.declaration(metaYml, args) }
+
+    /** Throws (before the task is submitted) if a read is missing or a write would overwrite a field. */
+    @Function
+    void checkFields(Map meta, String process, Map decl) { AnnDataFields.checkFields(meta, process, decl) }
+
+    /** meta after a step: its writes added; n_obs/n_vars unknown after it reindexes them. */
+    @Function
+    Map withWrites(Map meta, Map decl) { AnnDataFields.withWrites(meta, decl) }
+
+    /** Throws if samples can't be concatenated along obs: n_vars or a concatenated field's shape differ. */
+    @Function
+    void checkConcat(List metas) { AnnDataFields.checkConcat(metas) }
+
+    /** meta of an obs-concatenation of samples. */
+    @Function
+    Map concatMeta(List metas) { AnnDataFields.concatMeta(metas) }
+
+}

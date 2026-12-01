@@ -203,6 +203,58 @@ then {
 }
 ```
 
+## Declared fields for pipeline steps
+
+For scverse pipelines where each step declares which AnnData fields it reads and writes (in its module's `meta.yml`,
+`anndata:` section), these functions track the available fields in the channel's `meta` and fail a miswired step when
+its task is created, before anything is submitted. Fields are anndata accessor strings (`X`, `layers.counts`,
+`obs.batch`, `obsm.pca`, `uns.<key>`).
+
+```nextflow
+include { anndata; anndataMeta; declaration; checkFields; withWrites } from 'plugin/nf-anndata'
+
+// pipeline start: meta.fields / shapes / n_obs / n_vars from the base, without a job
+samples = channel.fromPath(params.input).map { p -> [[id: p.baseName] + anndataMeta(anndata(p)), p, []] }
+
+process SCANPY_PCA {
+    input:
+    tuple val(meta), path(base), path(outputs)
+    val args                                            // e.g. [n_comps: 30, use: 'X', mask: null, out: 'obsm.pca']
+
+    output:
+    tuple val(withWrites(meta, decl)), path(base), path(...)
+
+    script:
+    decl = declaration("${moduleDir}/meta.yml", args)
+    checkFields(meta, task.process, decl)               // throws here if a read is missing: nothing is submitted
+    ...
+}
+```
+
+```yaml
+# modules/nf-core/scanpy/pca/meta.yml
+anndata:
+  params: [n_comps, use, mask, out]     # every param that names a field; all must be passed (null = none)
+  reads:
+    "${use}": {}
+    "${mask}": {}                        # dropped when mask is null
+  writes:
+    "${out}": {shape: [n_obs, "${n_comps}"]}
+    "varm.${out#*.}": {}                 # ${p#*.} is the key of a field-valued param
+    "uns.${out#*.}": {}
+  # reindexes: obs                       # a step that drops/reorders cells: n_obs becomes unknown
+```
+
+| function | |
+|---|---|
+| `anndataMeta(ad)` | `[fields, shapes, n_obs, n_vars]` of an `AnnData` (shapes keep aligned dims symbolic: `X: ['n_obs', 'n_vars']`) |
+| `declaration(metaYml, args)` | a module's resolved `reads` / `writes` / `reindexes` |
+| `checkFields(meta, process, decl)` | throws if a read is missing or a write would overwrite a field |
+| `withWrites(meta, decl)` | `meta` after the step |
+| `checkConcat(metas)` / `concatMeta(metas)` | before / after concatenating samples along obs: same `n_vars`, same shapes |
+
+`AnnData` also gains `fields` (all fields as accessor strings, `X` only when present) and `getShape(field)`.
+
 ## API Reference
 
 ### `anndata(String path)` / `anndata(Path path)`
