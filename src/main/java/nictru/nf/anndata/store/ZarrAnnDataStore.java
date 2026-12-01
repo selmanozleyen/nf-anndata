@@ -25,26 +25,8 @@ final class ZarrAnnDataStore implements AnnDataStore {
     }
 
     @Override
-    public Set<String> getRootFieldNames() {
-        return listChildKeys(root);
-    }
-
-    @Override
     public StoreGroup getRoot() {
         return new ZarrJavaStoreGroup(root);
-    }
-
-    @Override
-    public StoreGroup getGroup(String name) {
-        try {
-            dev.zarr.zarrjava.core.Node node = root.get(name);
-            if (!(node instanceof dev.zarr.zarrjava.core.Group group)) {
-                throw new IllegalArgumentException("Expected group at '" + name + "'");
-            }
-            return new ZarrJavaStoreGroup(group);
-        } catch (IOException | ZarrException e) {
-            throw new IllegalArgumentException("Failed to open Zarr group '" + name + "'", e);
-        }
     }
 
     @Override

@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -94,7 +95,7 @@ public class AnnData implements AutoCloseable {
                 fields.add(new ArrayList<>(Arrays.asList(slot.getKey(), key)));
             }
         }
-        fields.sort(java.util.Comparator.comparing(Object::toString));
+        fields.sort(Comparator.comparing(Object::toString));
         return fields;
     }
 
@@ -104,14 +105,11 @@ public class AnnData implements AutoCloseable {
      */
     public List<Long> getShape(List<String> field) {
         boolean isX = "layers".equals(field.get(0)) && field.get(1) == null;
-        if (!isX && !store.getRootFieldNames().contains(field.get(0))) {
+        if (isX ? !store.getRootFieldNames().contains("X") : !fieldObjects.getOrDefault(field.get(0), Set.of()).contains(field.get(1))) {
             return null;
         }
         StoreGroup parent = isX ? store.getRoot() : store.getGroup(field.get(0));
         String key = isX ? "X" : field.get(1);
-        if (!parent.getChildKeys().contains(key)) {
-            return null;
-        }
         StoreNode node = parent.getChild(key);
         Object dims = node.isArray() ? node.asArray().getDimensions() : node.asGroup().getAttribute("shape");
         if (dims instanceof int[] d) {

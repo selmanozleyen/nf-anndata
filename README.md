@@ -228,30 +228,29 @@ its field names, or its `when: p`, is null; a shape dim naming a null param is u
 param, a missing element, or a field that isn't `[slot, string key]` is an error.
 
 ```nextflow
-include { anndataMeta; declaration; withWrites } from 'plugin/nf-anndata'
+include { anndataMeta; anndataStep } from 'plugin/nf-anndata'
 
 samples = channel.fromPath(params.input).map { p -> [[id: p.baseName] + anndataMeta(p), p, []] }
 
 process SCANPY_PCA {
     input:
     tuple val(meta), path(base), path(outputs)
-    val args                               // [n_comps: 30, use: ['layers', null], mask: null, out: ['obsm', 'pca']]
 
     output:
-    tuple val(new_meta), path(base), path(...)
+    tuple val(fields.meta), path(base), path(...)
 
     script:
-    decl = declaration(moduleDir, args)
-    new_meta = withWrites(meta, decl)      // throws here if a read is missing or a write overwrites: nothing is submitted
-    ...                                    // pass decl to the tool (it is plain JSON)
+    // params from ext.args, e.g. [n_comps: 30, use: ['layers', null], mask: null, out: ['obsm', 'pca']]
+    fields = anndataStep(meta, moduleDir, task.ext.args)   // throws here on a missing read or an overwrite: nothing is submitted
+    template('pca.py')                                      // json.loads(${fields.decl_json}) in Python
 }
 ```
 
 | function | |
 |---|---|
 | `anndataMeta(path)` | `[fields, shapes, n_vars]` of an AnnData file; `shapes` only where a dim isn't aligned, e.g. `[obsm, X_umap]: ['n_obs', 2]` |
+| `anndataStep(meta, moduleDir, args)` | `[meta: meta + the writes, decl, decl_json]`; throws if a read is missing or a write would overwrite a field. `decl_json` is the declaration as a quoted JSON string (also a Python string literal) |
 | `declaration(moduleDir, args)` | `<moduleDir>/meta.yml` resolved: `[name, params, field_params, reads: [field], writes: [[field, shape]]]` |
-| `withWrites(meta, decl)` | throws if a read is missing or a write would overwrite a field; else `meta` with the writes added |
 
 `AnnData` also gains `fields` (all field ids) and `getShape(field)`.
 

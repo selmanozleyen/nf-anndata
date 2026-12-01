@@ -18,20 +18,6 @@ final class H5adAnnDataStore implements AnnDataStore {
     }
 
     @Override
-    public Set<String> getRootFieldNames() {
-        return file.getChildren().keySet();
-    }
-
-    @Override
-    public StoreGroup getGroup(String name) {
-        Object child = file.getChild(name);
-        if (!(child instanceof Group)) {
-            throw new IllegalArgumentException("Expected group at '" + name + "'");
-        }
-        return new H5adStoreGroup((Group) child);
-    }
-
-    @Override
     public StoreGroup getRoot() {
         return new H5adStoreGroup(file);
     }

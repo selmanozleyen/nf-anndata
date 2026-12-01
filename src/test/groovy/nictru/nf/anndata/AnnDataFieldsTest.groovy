@@ -1,7 +1,9 @@
 package nictru.nf.anndata
 
+import java.nio.file.Files
+
 import acme.plugin.AnnDataExtension
-import acme.plugin.AnnDataFields
+import groovy.json.JsonSlurper
 import org.yaml.snakeyaml.Yaml
 import spock.lang.Shared
 import spock.lang.Unroll
@@ -12,7 +14,7 @@ class AnnDataFieldsTest extends AnnDataTestBase {
     static final List X = AnnDataFields.X
 
     // a pca-like module declaration
-    static final Map PCA_META = (Map) new Yaml().load('''
+    static final String PCA_YAML = '''
 name: scanpy_pca
 anndata:
   params: [n_comps, use, mask, out]
@@ -24,11 +26,11 @@ anndata:
     - {field: [varm, "${out[1]}"], shape: [n_vars, "${n_comps}"]}
     - field: [uns, "${out[1]}_info"]
     - {field: [var, flag], when: mask}
-''')
+'''
     static final Map PCA = [n_comps: 30, use: X, mask: null, out: ['obsm', 'pca']]
 
-    private static Map declare(Map args, Closure edit = { it }) {
-        Map meta = (Map) new Yaml().load(new Yaml().dump(PCA_META))  // deep copy
+    private static Map declare(Map args, Closure edit = {}) {
+        Map meta = new Yaml().load(PCA_YAML)
         edit(meta.anndata)
         AnnDataFields.declaration(meta, args)
     }
@@ -106,6 +108,7 @@ anndata:
         d.field_params as Set == ['use', 'mask', 'out'] as Set
         declare(PCA + [mask: ['var', 'hvg']]).writes*.field.contains(['var', 'flag'])
         declare(PCA + [n_comps: null]).writes[0] == [field: ['obsm', 'pca'], shape: ['n_obs', null]]
+        declare(PCA + [out: ['obsm', "${'pc'}a"]]).writes[0].field[1].getClass() == String   // GString keys become Strings
     }
 
     def "declaration errors instead of silently dropping"() {
@@ -118,36 +121,53 @@ anndata:
 
         where:
         args                                  | edit                                                    | msg
-        PCA.findAll { k, v -> k != 'out' }    | { it }                                                  | 'missing [out]'
-        PCA + [key_added: 'pc']               | { it }                                                  | 'not declared under anndata.params'
+        PCA.findAll { k, v -> k != 'out' }    | {}                                                      | 'missing [out]'
+        PCA + [key_added: 'pc']               | {}                                                      | 'not declared under anndata.params'
         PCA                                   | { it.writes[2].field = ['uns', '${key}'] }             | 'key is not a declared param'
         PCA                                   | { it.writes[3].when = 'maks' }                          | 'maks is not a declared param'
         PCA                                   | { it.writes[2].field = ['uns', '${out[2]}'] }          | 'has no element 2'
+        PCA                                   | { it.writes[2].field = ['uns', '${use[1]}_x'] }        | 'use[1] is null'
         PCA                                   | { it.writes[2].field = ['uns', 'x_${n_comps}_${use}'] } | "can't put use"
-        PCA + [out: ['obsm', 'pca', 0]]       | { it }                                                  | 'not a whole field'
+        PCA + [out: ['obsm', 'pca', 0]]       | {}                                                      | 'not a whole field'
         PCA                                   | { it.writes[2].field = ['obsm', 1] }                    | 'not a whole field'
     }
 
-    def "withWrites fails before submission on a missing read or an overwrite"() {
+    def "anndataStep fails before submission on a missing read, an overwrite or a meta without fields"() {
+        given:
+        def dir = Files.createTempDirectory('module')
+        dir.resolve('meta.yml').text = PCA_YAML
+
         when:
-        ext.withWrites([id: 's1', fields: fields], declare(PCA))
+        ext.anndataStep(meta, dir, PCA)
 
         then:
         def e = thrown(IllegalArgumentException)
         e.message.contains(msg)
 
+        cleanup:
+        dir.toFile().deleteDir()
+
         where:
-        fields                    | msg
-        [['layers', 'counts']]    | 'reads [[layers, null]], which no upstream step provides'
-        [X, ['obsm', 'pca']]      | 'would overwrite [[obsm, pca]]'
+        meta                                         | msg
+        [id: 's1', fields: [['layers', 'counts']]]   | 'reads [[layers, null]], which no upstream step provides'
+        [id: 's1', fields: [X, ['obsm', 'pca']]]     | 'would overwrite [[obsm, pca]]'
+        [id: 's1']                                   | 'meta has no `fields` list'
     }
 
-    def "withWrites adds writes and informative shapes"() {
+    def "anndataStep: meta with the writes and informative shapes; decl_json is a quoted JSON string"() {
+        given:
+        def dir = Files.createTempDirectory('module')
+        dir.resolve('meta.yml').text = PCA_YAML
+
         when:
-        def after = ext.withWrites([id: 's1', fields: [X], shapes: [:], n_vars: 10], declare(PCA))
+        def step = ext.anndataStep([id: 's1', fields: [X], shapes: [:], n_vars: 10], dir, PCA)
 
         then:
-        after.fields == [X, ['obsm', 'pca'], ['uns', 'pca_info'], ['varm', 'pca']]
-        after.shapes == [(['obsm', 'pca']): ['n_obs', 30], (['varm', 'pca']): ['n_vars', 30]]
+        step.meta.fields == [X, ['obsm', 'pca'], ['uns', 'pca_info'], ['varm', 'pca']]
+        step.meta.shapes == [(['obsm', 'pca']): ['n_obs', 30], (['varm', 'pca']): ['n_vars', 30]]
+        new JsonSlurper().parseText(new JsonSlurper().parseText(step.decl_json) as String) == step.decl
+
+        cleanup:
+        dir.toFile().deleteDir()
     }
 }
